@@ -98,13 +98,19 @@
       const response = await fetch('/vault.json', {cache:'no-store'});
       if (!response.ok) throw new Error('network');
       const config = await response.json();
-      if (config.version !== 1 || config.iterations !== 600000 || !/^vault-[a-f0-9]{20}\.bin$/.test(config.payload)) throw new Error('format');
+      const names = config.version === 1 ? [config.payload] : config.parts;
+      if (![1, 2].includes(config.version) || config.iterations !== 600000 || !Array.isArray(names) || !names.length ||
+          !names.every(name => typeof name === 'string' && /^vault-[a-f0-9]{20}\.bin$/.test(name))) throw new Error('format');
       const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(input.value), 'PBKDF2', false, ['deriveKey']);
       input.value = '';
       const key = await crypto.subtle.deriveKey({name:'PBKDF2', hash:'SHA-256', salt:decode(config.salt), iterations:config.iterations}, material, {name:'AES-GCM', length:256}, false, ['decrypt']);
-      const encrypted = await fetch('/' + config.payload);
-      if (!encrypted.ok) throw new Error('network');
-      const plaintext = await crypto.subtle.decrypt({name:'AES-GCM', iv:decode(config.iv), additionalData:new TextEncoder().encode('portfolio-v1'), tagLength:128}, key, await encrypted.arrayBuffer());
+      const parts = await Promise.all(names.map(async name => {
+        const response = await fetch('/' + name);
+        if (!response.ok) throw new Error('network');
+        return response.arrayBuffer();
+      }));
+      const ciphertext = await new Blob(parts).arrayBuffer();
+      const plaintext = await crypto.subtle.decrypt({name:'AES-GCM', iv:decode(config.iv), additionalData:new TextEncoder().encode('portfolio-v1'), tagLength:128}, key, ciphertext);
       const stream = new Blob([plaintext]).stream().pipeThrough(new DecompressionStream('gzip'));
       const decoded = JSON.parse(await new Response(stream).text());
       if (attempt !== generation) return;
